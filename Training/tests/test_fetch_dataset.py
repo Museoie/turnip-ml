@@ -440,6 +440,36 @@ class BuildTest(FetchTestCase):
         meta = json.loads((self.root / "dataset" / "dataset_manifest.json").read_text())
         self.assertEqual(meta["contributor_minimum"], MINIMUM + 1)
 
+    def test_a_zero_minimum_holds_nothing_back(self):
+        # The farm's off switch: every trick trains, whatever its count,
+        # names the counts leave out and unmapped tokens included.
+        stats = self.build(FakeExport(counts={}, minimum=0))
+        self.assertEqual(stats["clips_held_back"], 0)
+        self.assertEqual(stats["names_held_back"], 0)
+        self.assertEqual(stats["clips"], 4)
+        for source in (SRC_A, SRC_B, SRC_C):
+            self.assertEqual(self.sample(source)["held_back_windows"], [])
+        self.assertEqual(
+            [t["name"] for t in self.sample(SRC_C)["tricks"]], ["mystery flip"]
+        )
+        meta = json.loads((self.root / "dataset" / "dataset_manifest.json").read_text())
+        self.assertEqual(meta["held_back_names"], [])
+        self.assertEqual(meta["contributor_minimum"], 0)
+
+    def test_no_counts_hold_every_trick_back_at_a_zero_minimum(self):
+        # A missing field is not a list of zeros: 0 >= 0 must not train.
+        stats = self.build(FakeExport(counts=None, minimum=0))
+        self.assertEqual(stats["clips"], 0)
+        self.assertEqual(stats["clips_held_back"], 4)
+
+    def test_a_page_without_counts_holds_every_trick_back_at_a_zero_minimum(self):
+        def counts(start):
+            return None if start == 4 else COUNTS
+
+        stats = self.build(FakeExport(counts=counts, minimum=0))
+        self.assertEqual(stats["clips"], 0)
+        self.assertEqual(stats["clips_held_back"], 4)
+
     def test_no_minimum_holds_every_trick_back(self):
         stats = self.build(FakeExport(minimum=None))
         self.assertEqual(stats["clips"], 0)
@@ -508,8 +538,7 @@ class BuildTest(FetchTestCase):
             (FakeExport(counts=lambda start, b=b: b), "trick_contributors")
             for b in bad_counts
         ] + [
-            (FakeExport(minimum=b), "contributor_minimum")
-            for b in (0, -1, "5", True, 2.5)
+            (FakeExport(minimum=b), "contributor_minimum") for b in (-1, "5", True, 2.5)
         ]
         argv = ["build", "--out", str(self.root / "o"), "--cache", str(self.cache)]
         for export, field in exports:
