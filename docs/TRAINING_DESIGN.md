@@ -148,8 +148,8 @@ Deterministic pipeline per label string without a farm `canonical`:
 4. **Judgment call:** tokens with no mapping keep their normalized form
    as the canonical name and are appended to a curation queue
    (`unmapped_labels.log`) for later taxonomy work. They train only if
-   the farm's contributor counts cover them; otherwise the rare-trick
-   hold-back (§6.2) holds their clips back. Rationale: failing
+   the farm's contributor counts cover them or the hold-back is off
+   (§6.2); otherwise the rare-trick hold-back holds their clips back. Rationale: failing
    closed on unmapped names would starve early training when the
    vocabulary is still growing; the log feeds the taxonomy curation loop
    (master plan §9, open question 1). A model trained on an unmapped
@@ -515,8 +515,14 @@ estimation is MoveNet's job, and fine-tuning it is off the table
     (`BACKEND_DESIGN.md` §1.2.27, §7.3). Every export page carries
     `trick_contributors`, distinct contributors per canonical trick
     (a trick missing from it has 0), and `contributor_minimum`, the
-    count a trick needs (5, the farm's judgment call, §10 Q12). A trick
+    count a trick needs (the farm's judgment call, §10 Q12). A trick
     trains iff `contributors >= contributor_minimum`.
+  - **Off for now.** *Changed 2026-12 by the maintainer.* Traffic is too
+    low for any trick to reach 5 contributors, so with 5 nothing trained
+    at all. The farm sends `contributor_minimum` 0: every trick trains
+    and ships, unmapped tokens and tricks with no counted contributor
+    included. The farm keeps sending the counts, so raising its minimum
+    turns the hold-back back on with no change here.
   - Both are the same on every page, but read conservatively: a trick's
     count is its minimum over the pages and the minimum is the greatest
     any page gives.
@@ -816,8 +822,10 @@ one review can clear.
     source (built on a source's earlier clips, scored on its later ones)
     is the closest offline proxy, and the contract's fixed clip-embedding
     rule makes that replay match the client.
-12. Rare-trick hold-back (§6.2) — the farm's `contributor_minimum` of 5
-    distinct contributors before a trick ships is a starting point. The
+12. Rare-trick hold-back (§6.2) — the farm's `contributor_minimum` was 5
+    distinct contributors before a trick ships; it is 0 (off) while
+    traffic is too low for any trick to reach 5. Open: when to turn it
+    back on, and at what count. The
     retrain schedule that bounds how long deleted data stays in a model
     (§2.1) is a starting point too: a from-scratch retrain every 30 days
     that replaces the champion unless it is more than 2% worse. A

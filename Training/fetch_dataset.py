@@ -85,13 +85,15 @@ contributed it (TRAINING_DESIGN.md §6.2). The farm decides both numbers
                        the current taxonomy; a trick missing from the
                        list has 0
   contributor_minimum  the count a trick needs: it trains iff
-                       contributors >= contributor_minimum
+                       contributors >= contributor_minimum. 0 turns the
+                       hold-back off: every trick trains, unmapped
+                       tokens and tricks the list leaves out included
 Both are whole-export values, the same on every page. Read
 conservatively all the same: a trick's count is its minimum over the
 pages (absent from a page counts 0), the minimum is the greatest any
 page gives, and a page without either field holds every trick back
 (fail closed). Unmapped tokens have no count, so they are held back
-too. A malformed field is an error.
+too unless the minimum is 0. A malformed field is an error.
 
 A clip that carries any held-back name is held back whole: it leaves no
 trick entry (so no name, train count or holdout metric), and its window
@@ -418,12 +420,13 @@ def parse_contributor_counts(page: dict[str, Any]) -> dict[str, int]:
 
 
 def parse_contributor_minimum(page: dict[str, Any]) -> int | None:
-    """A page's hold-back threshold; None when the page has none."""
+    """A page's hold-back threshold; None when the page has none, 0 when
+    the farm holds nothing back."""
     minimum = page.get(CONTRIBUTOR_MINIMUM_FIELD)
     if minimum is None:
         return None
-    if not _is_count(minimum) or minimum < 1:
-        raise FetchError(f"export {CONTRIBUTOR_MINIMUM_FIELD} must be a count >= 1")
+    if not _is_count(minimum):
+        raise FetchError(f"export {CONTRIBUTOR_MINIMUM_FIELD} must be a count >= 0")
     return int(minimum)
 
 
