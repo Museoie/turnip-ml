@@ -244,8 +244,9 @@ class ExportPull:
     taxonomy: list[tuple[str, str, int]]
     cursor: str | None  # the newest non-null next_cursor seen
     # Distinct contributors per canonical name, the minimum over the pages
-    # (module docstring, "Rare-trick hold-back").
-    contributor_counts: dict[str, int]
+    # (module docstring, "Rare-trick hold-back"); None when a page lacked
+    # them, which holds every trick back.
+    contributor_counts: dict[str, int] | None
     # The farm's hold-back threshold; None when a page lacked it, which
     # holds every trick back.
     contributor_minimum: int | None
@@ -398,11 +399,12 @@ def _is_count(n: Any) -> bool:
     return isinstance(n, int) and not isinstance(n, bool) and n >= 0
 
 
-def parse_contributor_counts(page: dict[str, Any]) -> dict[str, int]:
-    """A page's per-trick contributor counts; {} when the page has none."""
+def parse_contributor_counts(page: dict[str, Any]) -> dict[str, int] | None:
+    """A page's per-trick contributor counts; None when the page has none
+    (an empty list is a page whose tricks all have 0)."""
     entries = page.get(TRICK_CONTRIBUTORS_FIELD)
     if entries is None:
-        return {}
+        return None
     where = f"export {TRICK_CONTRIBUTORS_FIELD}"
     if not isinstance(entries, list):
         raise FetchError(f"{where} must be an array")
@@ -504,7 +506,7 @@ class ExportClient:
         """Every row after `since` (None: the whole export)."""
         rows: list[LabelRow] = []
         taxonomy: set[tuple[str, str, int]] = set()
-        counts: list[dict[str, int]] = []
+        counts: list[dict[str, int] | None] = []
         minimums: list[int | None] = []
         cursor = since
         seen: set[str | None] = {since}
@@ -540,7 +542,13 @@ class ExportClient:
             cursor = next_cursor
         known = [m for m in minimums if m is not None]
         minimum = max(known) if known and len(known) == len(minimums) else None
-        return ExportPull(rows, sorted(taxonomy), cursor, _min_counts(counts), minimum)
+        # Both fail closed apart: with a minimum of 0 a missing count would
+        # otherwise read as 0 >= 0 and train.
+        counted = [c for c in counts if c is not None]
+        contributor_counts = (
+            _min_counts(counted) if len(counted) == len(counts) else None
+        )
+        return ExportPull(rows, sorted(taxonomy), cursor, contributor_counts, minimum)
 
 
 # -- pose blobs ----------------------------------------------------------------
@@ -790,6 +798,7 @@ def _write_dataset(
                 n
                 for n in names
                 if pull.contributor_minimum is None
+                or pull.contributor_counts is None
                 or pull.contributor_counts.get(n, 0) < pull.contributor_minimum
             }
             if rare:

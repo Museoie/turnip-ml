@@ -456,6 +456,20 @@ class BuildTest(FetchTestCase):
         self.assertEqual(meta["held_back_names"], [])
         self.assertEqual(meta["contributor_minimum"], 0)
 
+    def test_no_counts_hold_every_trick_back_at_a_zero_minimum(self):
+        # A missing field is not a list of zeros: 0 >= 0 must not train.
+        stats = self.build(FakeExport(counts=None, minimum=0))
+        self.assertEqual(stats["clips"], 0)
+        self.assertEqual(stats["clips_held_back"], 4)
+
+    def test_a_page_without_counts_holds_every_trick_back_at_a_zero_minimum(self):
+        def counts(start):
+            return None if start == 4 else COUNTS
+
+        stats = self.build(FakeExport(counts=counts, minimum=0))
+        self.assertEqual(stats["clips"], 0)
+        self.assertEqual(stats["clips_held_back"], 4)
+
     def test_no_minimum_holds_every_trick_back(self):
         stats = self.build(FakeExport(minimum=None))
         self.assertEqual(stats["clips"], 0)

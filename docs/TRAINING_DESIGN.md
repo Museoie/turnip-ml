@@ -519,15 +519,19 @@ estimation is MoveNet's job, and fine-tuning it is off the table
     trains iff `contributors >= contributor_minimum`.
   - **Off for now.** *Changed 2026-12 by the maintainer.* Traffic is too
     low for any trick to reach 5 contributors, so with 5 nothing trained
-    at all. The farm sends `contributor_minimum` 0: every trick trains
-    and ships, unmapped tokens and tricks with no counted contributor
-    included. The farm keeps sending the counts, so raising its minimum
-    turns the hold-back back on with no change here.
+    at all. The farm sends `contributor_minimum` 0: every trick trains,
+    unmapped tokens and tricks with no counted contributor included, and
+    every curated one ships. A model naming an unmapped token still waits
+    for the taxonomy to map it before it is published (§2.2). A page
+    without either field still holds every trick back. The farm keeps
+    sending the counts, so raising its minimum turns the hold-back back
+    on with no change here.
   - Both are the same on every page, but read conservatively: a trick's
     count is its minimum over the pages and the minimum is the greatest
     any page gives.
   - Fail closed: a page without either field holds every trick back,
-    and an unmapped token (§2.2) has no count.
+    whatever the minimum, and an unmapped token (§2.2) has no count, so
+    it is held back unless the minimum is 0.
   - `fetch_dataset.py build` holds back every clip carrying a name below
     the minimum, whole, combos included: no trick entry, so no name,
     `train_count` or holdout metric. Its window goes to the sample's
