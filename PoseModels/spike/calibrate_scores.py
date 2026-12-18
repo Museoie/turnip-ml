@@ -89,6 +89,9 @@ def collect_pairs(
         if saved is None:
             print(f"skip {video}: no reference pose", file=sys.stderr)
             continue
+        if not (candidate_dir / "people" / f"{video}.jsonl.gz").exists():
+            print(f"skip {video}: no candidate output", file=sys.stderr)
+            continue
         frames, width, height = pose_io.read_people(candidate_dir, video)
         by_index = {f.frame_index: f for f in frames}
         by_time = sorted(frames, key=lambda f: f.timestamp)
@@ -197,13 +200,14 @@ def write_calibrated(
     candidate_dir: Path, out_dir: Path, videos: list[str], knots: list[Any]
 ) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(candidate_dir / "labels.json", out_dir / "labels.json")
+    present = [
+        v for v in videos if (candidate_dir / "people" / f"{v}.jsonl.gz").exists()
+    ]
+    pose_io.write_labels(candidate_dir, out_dir, present)
     for name in ("timing.json", "meta.json"):
         if (candidate_dir / name).exists():
             shutil.copyfile(candidate_dir / name, out_dir / name)
-    for video in videos:
-        if not (candidate_dir / "people" / f"{video}.jsonl.gz").exists():
-            continue
+    for video in present:
         frames, width, height = pose_io.read_people(candidate_dir, video)
         for frame in frames:
             for person in frame.people:
@@ -238,14 +242,30 @@ def main(argv: list[str] | None = None) -> int:
 
     reference, candidate = args.reference.expanduser(), args.candidate.expanduser()
     out = (args.out or candidate.with_name(candidate.name + "+cal")).expanduser()
+    if pose_io.inside_checkout(out):
+        print(
+            f"error: --out {out} is inside the repository; outputs contain real "
+            "people and must stay outside the checkout",
+            file=sys.stderr,
+        )
+        return 2
     videos = [c.video for c in pose_io.load_labels(candidate)]
     pairs = collect_pairs(reference, candidate, videos, args.sample_rate)
     exclude = {v for v in args.exclude_from_fit.split(",") if v}
+    pooled = pairs.pooled(exclude)
+    empty = [name for name, p in zip(KEYPOINT_NAMES, pooled, strict=True) if not len(p)]
+    if empty:
+        print(
+            "error: no matched (candidate, reference) pairs for "
+            f"{', '.join(empty)}; check --reference and --candidate point at "
+            "runs over the same videos",
+            file=sys.stderr,
+        )
+        return 2
     knots = fit(pairs, exclude)
     loo = leave_one_out(pairs)
 
     write_calibrated(candidate, out, videos, knots)
-    pooled = pairs.pooled(exclude)
     (out / "calibration.json").write_text(
         json.dumps(
             {
@@ -265,6 +285,7 @@ def main(argv: list[str] | None = None) -> int:
                 "leave_one_video_out": loo,
             },
             indent=2,
+            sort_keys=True,
         )
     )
     print(f"wrote {out} ({sum(len(p) for p in pooled)} joint pairs)")

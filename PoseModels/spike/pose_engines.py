@@ -18,7 +18,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-import cv2
 import numpy as np
 import pose_models
 
@@ -101,6 +100,8 @@ def centered_letterbox(
 ) -> tuple[np.ndarray, float, float, float]:
     """`FramePreprocessor.letterboxGeometry`: uniform scale, centred, black pad.
     Returns (canvas, scale, offset_x, offset_y)."""
+    import cv2
+
     h, w = image.shape[:2]
     scale = min(target_w / w, target_h / h)
     offset_x = (target_w - w * scale) / 2
@@ -112,7 +113,7 @@ def centered_letterbox(
         (target_w, target_h),
         flags=cv2.INTER_LINEAR,
         borderMode=cv2.BORDER_CONSTANT,
-        borderValue=0,
+        borderValue=(0, 0, 0),
     )
     return canvas, scale, offset_x, offset_y
 
@@ -122,6 +123,8 @@ def top_left_letterbox(
 ) -> tuple[np.ndarray, float]:
     """mmdet/mmpose `Resize(keep_ratio) + Pad`: image at the top-left, grey
     pad to the bottom and right. Returns (canvas, ratio)."""
+    import cv2
+
     h, w = image.shape[:2]
     ratio = min(size / h, size / w)
     resized = cv2.resize(
@@ -280,6 +283,8 @@ class MoveNetEngine:
         )
 
     def __call__(self, frame_bgr: np.ndarray) -> tuple[list[Person], Timing]:
+        import cv2
+
         h, w = frame_bgr.shape[:2]
         in_w, in_h = movenet_input_size(w, h)
         interp = self._interpreter
@@ -352,6 +357,8 @@ class TopDownEngine:
         return dets[:, :4] / ratio, dets[:, 4]
 
     def __call__(self, frame_bgr: np.ndarray) -> tuple[list[Person], Timing]:
+        import cv2
+
         t0 = time.perf_counter()
         boxes, scores = self.detect(frame_bgr)
         t1 = time.perf_counter()

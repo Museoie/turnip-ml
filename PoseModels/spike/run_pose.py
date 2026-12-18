@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import sys
 import time
 from pathlib import Path
@@ -44,7 +43,7 @@ def run_engine(
     )
     engine_dir: Path = args.out / name
     engine_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(args.eval_dir / "labels.json", engine_dir / "labels.json")
+    pose_io.write_labels(args.eval_dir, engine_dir, [c.video for c in clips])
 
     timings: dict[str, list[dict[str, float]]] = {}
     for clip in clips:
@@ -77,7 +76,7 @@ def run_engine(
             flush=True,
         )
 
-    (engine_dir / "timing.json").write_text(json.dumps(timings))
+    (engine_dir / "timing.json").write_text(json.dumps(timings, sort_keys=True))
     (engine_dir / "meta.json").write_text(
         json.dumps(
             {
@@ -95,6 +94,7 @@ def run_engine(
                 "note": "Latency is this machine's CPU through ONNX Runtime / LiteRT, not a phone's.",
             },
             indent=2,
+            sort_keys=True,
         )
     )
 
@@ -146,20 +146,43 @@ def main(argv: list[str] | None = None) -> int:
     args.eval_dir = args.eval_dir.expanduser()
     args.out = args.out.expanduser()
     args.cache = args.cache.expanduser()
-    if args.out.resolve().is_relative_to(Path(__file__).resolve().parents[2]):
-        print(
-            "--out is inside the turnip-ml checkout; the outputs hold real people's pose. Refusing.",
-            file=sys.stderr,
+    if pose_io.inside_checkout(args.out):
+        return fail(
+            "--out is inside the turnip-ml checkout; the outputs hold real people's pose."
         )
-        return 2
+
+    # Validate everything before the first engine runs: a bad name late in the
+    # list would otherwise surface only after the earlier engines' full runs.
+    engines = [e for e in args.engines.split(",") if e]
+    unknown_engines = [e for e in engines if e not in ENGINE_NAMES]
+    if not engines or unknown_engines:
+        return fail(
+            f"unknown engine(s) {unknown_engines}; choose from {', '.join(ENGINE_NAMES)}"
+        )
+    if args.sample_rate <= 0:
+        return fail("--sample-rate must be positive")
+    if args.threads < 0:
+        return fail("--threads must be 0 (runtime default) or positive")
 
     clips = pose_io.load_labels(args.eval_dir)
     if args.videos:
-        wanted = set(args.videos.split(","))
-        clips = [c for c in clips if c.video in wanted]
-    for name in [e for e in args.engines.split(",") if e]:
+        wanted = [v for v in args.videos.split(",") if v]
+        missing = sorted(set(wanted) - {c.video for c in clips})
+        if missing:
+            return fail(f"--videos not in labels.json: {missing}")
+        clips = [c for c in clips if c.video in set(wanted)]
+    absent = [c.video for c in clips if not (args.eval_dir / c.video).exists()]
+    if absent:
+        return fail(f"videos listed in labels.json but not in --eval-dir: {absent}")
+
+    for name in engines:
         run_engine(name, args, clips)
     return 0
+
+
+def fail(message: str) -> int:
+    print(f"run_pose.py: {message} Nothing was run.", file=sys.stderr)
+    return 2
 
 
 if __name__ == "__main__":

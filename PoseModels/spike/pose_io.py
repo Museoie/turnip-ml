@@ -21,6 +21,7 @@ Outputs per engine directory:
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import math
 from collections.abc import Iterator
@@ -28,9 +29,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import cv2
 import numpy as np
 from pose_engines import N_KEYPOINTS, Person, swift_round
+
+# The turnip-ml checkout. Outputs hold real people's keypoints and must never land in it.
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 USABLE_CONFIDENCE = 0.3  # PoseKeypoint.confidenceThreshold
 USABLE_JOINTS = 6  # DESIGN.md escalation ladder: >= 6 joints above 0.3
@@ -51,6 +54,8 @@ class SampledFrame:
 
 
 def open_video(path: Path) -> tuple[Any, float]:
+    import cv2
+
     capture = cv2.VideoCapture(str(path))
     if not capture.isOpened():
         raise RuntimeError(f"cannot open {path}")
@@ -60,6 +65,8 @@ def open_video(path: Path) -> tuple[Any, float]:
 
 
 def sample_frames(path: Path, sample_rate: int = 10) -> Iterator[SampledFrame]:
+    import cv2
+
     capture, fps = open_video(path)
     stride = stride_for(fps, sample_rate)
     frame_index = 0
@@ -88,6 +95,22 @@ class EvalClip:
     video: str
     group: str
     tricks: list[tuple[float, float]] | None
+
+
+def inside_checkout(path: Path) -> bool:
+    return path.expanduser().resolve().is_relative_to(REPO_ROOT)
+
+
+def write_labels(source_dir: Path, target_dir: Path, videos: list[str]) -> None:
+    """Copy `labels.json` keeping only `videos`, so the target directory names
+    exactly the clips it holds pose for: the apps' reuse-pose run would
+    otherwise fall through to opening a video that isn't there."""
+    manifest = json.loads((source_dir / "labels.json").read_text())
+    keep = set(videos)
+    manifest["clips"] = [c for c in manifest["clips"] if c["video"] in keep]
+    (target_dir / "labels.json").write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n"
+    )
 
 
 def load_labels(eval_dir: Path) -> list[EvalClip]:
@@ -173,12 +196,16 @@ def write_engine_outputs(
 ) -> None:
     pose_path = engine_dir / "pose" / f"{video}.json"
     pose_path.parent.mkdir(parents=True, exist_ok=True)
-    pose_path.write_text(json.dumps(saved_pose(frames, width, height)))
+    pose_path.write_text(json.dumps(saved_pose(frames, width, height), sort_keys=True))
 
     people_path = engine_dir / "people" / f"{video}.jsonl.gz"
     people_path.parent.mkdir(parents=True, exist_ok=True)
-    with gzip.open(people_path, "wt") as out:
-        out.write(json.dumps({"width": width, "height": height}) + "\n")
+    # mtime=0 and sorted keys: re-running on the same input gives the same bytes.
+    with (
+        gzip.GzipFile(people_path, "wb", mtime=0) as raw,
+        io.TextIOWrapper(raw, encoding="utf-8") as out,
+    ):
+        out.write(json.dumps({"width": width, "height": height}, sort_keys=True) + "\n")
         for f in frames:
             out.write(
                 json.dumps(
@@ -186,7 +213,8 @@ def write_engine_outputs(
                         "frameIndex": f.frame_index,
                         "timestamp": f.timestamp,
                         "people": f.people,
-                    }
+                    },
+                    sort_keys=True,
                 )
                 + "\n"
             )

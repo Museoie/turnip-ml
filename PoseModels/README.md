@@ -22,11 +22,17 @@ as MoveNet, from the same detector code.
 
 Each artifact is pinned by URL, size and sha256 in
 [`pose_models.py`](spike/pose_models.py). If a download's digest doesn't
-match, the run stops.
+match, the run stops. The download cache is keyed by that digest, and a
+cached file is re-verified before every use.
 
 > **Privacy:** the footage shows real people, and so do the outputs, which
-> hold their keypoints. Keep both outside every checkout. `run_pose.py`
-> refuses an `--out` inside this repository.
+> hold their keypoints. Keep both outside every checkout. `run_pose.py` and
+> `calibrate_scores.py` refuse an output directory inside this repository.
+
+Each engine directory's `labels.json` lists only the clips it holds pose
+for. `calibrate_scores.py` exits 2 without writing anything when any joint
+has no matched (candidate, MoveNet) pairs; usually `--reference` and
+`--candidate` cover different videos.
 
 ### Steps
 
@@ -90,7 +96,9 @@ comparable yet.
 python -m unittest discover -s PoseModels/spike -p 'test_*.py'
 ```
 
-These tests need no model files. They pin the geometry (input size,
-letterbox, crop affine, SimCC decode) and the `SavedPose` format to the
-apps' conventions. The Swift and Kotlin ports should match the same
-functions.
+These tests need no model files and only numpy
+([`requirements-test.txt`](spike/requirements-test.txt)); CI runs them on
+every PR touching `PoseModels/` (`.github/workflows/pose-spike.yml`). They
+pin the geometry (input size, letterbox, crop affine, SimCC decode) and the
+`SavedPose` format to the apps' conventions, plus the CLIs' input checks.
+The Swift and Kotlin ports should match the same functions.

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import shutil
+import tempfile
 import urllib.request
 import zipfile
 from dataclasses import dataclass
@@ -98,26 +99,41 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _verified(path: Path, artifact: Artifact) -> bool:
+    return (
+        path.exists()
+        and path.stat().st_size == artifact.byte_size
+        and sha256_of(path) == artifact.sha256
+    )
+
+
 def fetch(name: str, cache_dir: Path) -> Path:
     """Returns the model file (`.onnx` or `.tflite`) for artifact `name`,
-    downloading and verifying it into `cache_dir` on first use."""
+    downloading and verifying it into `cache_dir` on first use.
+
+    The cache is content-addressed: every path carries the artifact's
+    sha256, so re-pinning an artifact under the same name can never serve
+    the old bytes, and the extracted directory only appears once it is
+    complete (unpacked beside it, then renamed into place)."""
     artifact = ARTIFACTS[name]
     cache_dir.mkdir(parents=True, exist_ok=True)
     suffix = ".zip" if artifact.kind == "zip" else ".tflite"
-    download = cache_dir / f"{artifact.name}{suffix}"
+    stem = f"{artifact.name}-{artifact.sha256[:16]}"
+    download = cache_dir / f"{stem}{suffix}"
 
-    if not download.exists() or sha256_of(download) != artifact.sha256:
+    if not _verified(download, artifact):
         partial = download.with_suffix(download.suffix + ".part")
         with (
             urllib.request.urlopen(artifact.url) as response,
             partial.open("wb") as out,
         ):
             shutil.copyfileobj(response, out)
-        got = sha256_of(partial)
-        if got != artifact.sha256:
+        size, got = partial.stat().st_size, sha256_of(partial)
+        if size != artifact.byte_size or got != artifact.sha256:
             partial.unlink()
             raise RuntimeError(
-                f"{artifact.name}: downloaded sha256 {got}, pinned {artifact.sha256}. "
+                f"{artifact.name}: downloaded {size} bytes, sha256 {got}; pinned "
+                f"{artifact.byte_size} bytes, sha256 {artifact.sha256}. "
                 "The upstream file changed; re-pin deliberately, never silently."
             )
         partial.replace(download)
@@ -125,12 +141,16 @@ def fetch(name: str, cache_dir: Path) -> Path:
     if artifact.kind == "tflite":
         return download
 
-    extracted = cache_dir / artifact.name
-    onnx = next(extracted.rglob("end2end.onnx"), None) if extracted.exists() else None
-    if onnx is None:
-        with zipfile.ZipFile(download) as archive:
-            archive.extractall(extracted)
-        onnx = next(extracted.rglob("end2end.onnx"), None)
+    extracted = cache_dir / stem
+    if not extracted.exists():
+        tmp = Path(tempfile.mkdtemp(dir=cache_dir, prefix=f".{stem}-"))
+        try:
+            with zipfile.ZipFile(download) as archive:
+                archive.extractall(tmp)
+            tmp.replace(extracted)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    onnx = next(extracted.rglob("end2end.onnx"), None)
     if onnx is None:
         raise RuntimeError(f"{artifact.name}: no end2end.onnx in {download}")
     return onnx

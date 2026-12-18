@@ -5,17 +5,25 @@ python -m unittest discover -s PoseModels/spike -p 'test_*.py'
 
 from __future__ import annotations
 
+import contextlib
 import gzip
+import hashlib
+import io
 import itertools
 import json
 import tempfile
+import time
 import unittest
+import zipfile
 from pathlib import Path
+from unittest import mock
 
 import calibrate_scores
 import numpy as np
 import pose_engines as pe
 import pose_io
+import pose_models
+import run_pose
 
 
 class InputSizeTests(unittest.TestCase):
@@ -66,20 +74,27 @@ class CropGeometryTests(unittest.TestCase):
 
 class MoveNetParseTests(unittest.TestCase):
     def test_inverts_centered_letterbox(self) -> None:
-        # A 1080×1920 portrait frame letterboxed into 224×384.
+        # A 1080×1920 portrait frame letterboxed into 224×384. Off-centre and
+        # asymmetric points, so a swapped axis or a wrong offset can't cancel out.
         in_w, in_h = 224, 384
         scale = min(in_w / 1080, in_h / 1920)
         ox, oy = (in_w - 1080 * scale) / 2, (in_h - 1920 * scale) / 2
+
+        def to_input(x: float, y: float) -> tuple[float, float]:
+            # Frame pixels → padded-input fractions, in MoveNet's (y, x) order.
+            return (y * scale + oy) / in_h, (x * scale + ox) / in_w
+
         row = np.zeros(56)
-        # Keypoint 0 at the frame's centre, expressed in padded-input fractions (y, x).
-        row[0] = (960 * scale + oy) / in_h
-        row[1] = (540 * scale + ox) / in_w
+        row[0], row[1] = to_input(200, 1500)
         row[2] = 0.9
+        row[51], row[52] = to_input(100, 300)  # ymin, xmin
+        row[53], row[54] = to_input(700, 1800)  # ymax, xmax
         row[55] = 0.5
         values = np.stack([row] + [np.zeros(56)] * 5)
         people = pe.parse_movenet_multipose(values, scale, ox, oy, in_w, in_h)
         self.assertEqual(len(people), 1)  # the five zero rows score below 0.25
-        np.testing.assert_allclose(people[0].keypoints[0], [540, 960, 0.9], atol=1e-6)
+        np.testing.assert_allclose(people[0].keypoints[0], [200, 1500, 0.9], atol=1e-6)
+        np.testing.assert_allclose(people[0].box, [100, 300, 700, 1800], atol=1e-6)
 
 
 class NmsTests(unittest.TestCase):
@@ -174,6 +189,138 @@ class CalibrationTests(unittest.TestCase):
         }
         self.assertIs(calibrate_scores.match_person(ref, [far, near], 1080, 1920), near)
         self.assertIsNone(calibrate_scores.match_person(ref, [far], 1080, 1920))
+
+    def test_refuses_to_write_without_pairs(self) -> None:
+        # A reference with no pose for the candidate's video: no pairs, so no
+        # calibration — never an identity map passed off as a fitted one.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            candidate, reference = root / "rtmpose-t", root / "ref"
+            reference.mkdir()
+            _write_eval_dir(candidate, ["a.mov"])
+            (reference / "labels.json").write_text(json.dumps({"clips": []}))
+            code = calibrate_scores.main(
+                ["--reference", str(reference), "--candidate", str(candidate)]
+            )
+            self.assertEqual(code, 2)
+            self.assertFalse((root / "rtmpose-t+cal").exists())
+
+    def test_refuses_out_inside_checkout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = pose_io.REPO_ROOT / "PoseModels" / "spike-out-should-not-exist"
+            code = calibrate_scores.main(
+                ["--reference", tmp, "--candidate", tmp, "--out", str(out)]
+            )
+            self.assertEqual(code, 2)
+            self.assertFalse(out.exists())
+
+
+def _write_eval_dir(engine_dir: Path, videos: list[str]) -> None:
+    engine_dir.mkdir(parents=True, exist_ok=True)
+    clips = [{"video": v, "group": "tripod"} for v in videos]
+    (engine_dir / "labels.json").write_text(json.dumps({"clips": clips}))
+    person = {"score": 0.9, "box": [0, 0, 1, 1], "keypoints": [[0.5, 0.5, 0.8]] * 17}
+    for video in videos:
+        frames = [pose_io.PeopleFrame(0, 0.0, [person])]
+        pose_io.write_engine_outputs(engine_dir, video, frames, 1080, 1920)
+
+
+class OutputHygieneTests(unittest.TestCase):
+    def test_write_labels_keeps_only_listed_videos(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / "src", Path(tmp) / "dst"
+            _write_eval_dir(src, ["a.mov", "b.mov", "c.mov"])
+            dst.mkdir()
+            pose_io.write_labels(src, dst, ["c.mov", "a.mov"])
+            self.assertEqual(
+                [c.video for c in pose_io.load_labels(dst)], ["a.mov", "c.mov"]
+            )
+
+    def test_inside_checkout(self) -> None:
+        self.assertTrue(pose_io.inside_checkout(pose_io.REPO_ROOT / "x" / "y"))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(pose_io.inside_checkout(Path(tmp)))
+
+    def test_engine_outputs_are_byte_reproducible(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / "a", Path(tmp) / "b"
+            _write_eval_dir(a, ["v.mov"])
+            time.sleep(1.1)  # a gzip header carrying mtime would now differ
+            _write_eval_dir(b, ["v.mov"])
+            for rel in ("people/v.mov.jsonl.gz", "pose/v.mov.json"):
+                self.assertEqual((a / rel).read_bytes(), (b / rel).read_bytes(), rel)
+
+
+class RunPoseValidationTests(unittest.TestCase):
+    def _run(self, *extra: str) -> int:
+        with tempfile.TemporaryDirectory() as tmp:
+            eval_dir = Path(tmp) / "eval"
+            eval_dir.mkdir()
+            (eval_dir / "labels.json").write_text(
+                json.dumps({"clips": [{"video": "a.mov", "group": "tripod"}]})
+            )
+            (eval_dir / "a.mov").write_bytes(b"")
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                return run_pose.main(
+                    [
+                        "--eval-dir",
+                        str(eval_dir),
+                        "--out",
+                        str(Path(tmp) / "out"),
+                        *extra,
+                    ]
+                )
+
+    def test_rejects_unknown_engine_before_running(self) -> None:
+        self.assertEqual(self._run("--engines", "movenet,rtmpose-xl"), 2)
+
+    def test_rejects_unknown_video(self) -> None:
+        self.assertEqual(self._run("--videos", "nope.mov"), 2)
+
+    def test_rejects_bad_sample_rate(self) -> None:
+        self.assertEqual(self._run("--sample-rate", "0"), 2)
+
+
+class FetchCacheTests(unittest.TestCase):
+    def test_cache_is_keyed_by_hash_and_reverified(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "model.zip"
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr("sdk/end2end.onnx", b"onnx-bytes")
+            data = archive.read_bytes()
+            artifact = pose_models.Artifact(
+                "fake",
+                archive.as_uri(),
+                hashlib.sha256(data).hexdigest(),
+                len(data),
+                "zip",
+            )
+            cache = root / "cache"
+            with mock.patch.dict(pose_models.ARTIFACTS, {"fake": artifact}):
+                onnx = pose_models.fetch("fake", cache)
+                self.assertEqual(onnx.read_bytes(), b"onnx-bytes")
+                self.assertIn(artifact.sha256[:16], str(onnx))
+                # A corrupted cached download is re-fetched, not trusted.
+                cached = cache / f"fake-{artifact.sha256[:16]}.zip"
+                cached.write_bytes(b"corrupt")
+                pose_models.fetch("fake", cache)
+                self.assertEqual(cached.read_bytes(), data)
+                # No temporary extraction directories left behind.
+                self.assertEqual(
+                    sorted(p.name for p in cache.iterdir()),
+                    sorted([cached.name, f"fake-{artifact.sha256[:16]}"]),
+                )
+                # Re-pinning the same name to other bytes fails loudly.
+                wrong = pose_models.Artifact(
+                    "fake", archive.as_uri(), "0" * 64, len(data), "zip"
+                )
+                with (
+                    mock.patch.dict(pose_models.ARTIFACTS, {"fake": wrong}),
+                    self.assertRaises(RuntimeError),
+                ):
+                    pose_models.fetch("fake", cache)
 
 
 if __name__ == "__main__":
