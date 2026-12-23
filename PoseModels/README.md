@@ -113,3 +113,12 @@ every PR touching `PoseModels/` (`.github/workflows/pose-spike.yml`). They
 pin the geometry (input size, letterbox, crop affine, SimCC decode) and the
 `SavedPose` format to the apps' conventions, plus the CLIs' input checks.
 The Swift and Kotlin ports should match the same functions.
+
+## `export/`: Phase 1 TFLite fp16 conversion
+
+Converts the pinned `RTMDet-nano`, `RTMPose-t`, and `RTMPose-s` ONNX archives
+into TFLite fp16 (`float16` weights, `float32` I/O, builtin ops only) with
+automated ONNX-vs-TFLite parity verification and a deterministic
+`manifest.json` for GitHub Release distribution. See
+[`export/README.md`](export/README.md) for usage, tensor contracts, and
+release commands.
