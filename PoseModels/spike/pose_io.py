@@ -172,11 +172,226 @@ def usable(keypoints: list[list[float]], threshold: float = USABLE_CONFIDENCE) -
 
 
 # --------------------------------------------------------------------------
+# Multi-person tracking & primary-person selection (mirrors PersonTracker.swift)
+# --------------------------------------------------------------------------
+
+TRACK_MIN_OVERLAP = 0.15
+TRACK_REACH_BASE = 0.5
+TRACK_REACH_PER_SEC = 3.0
+TRACK_MAX_GAP_SEC = 1.0
+
+
+@dataclass
+class PersonTrack:
+    """One person followed across consecutive frames of a take."""
+
+    track_id: int
+    # Frame position (0..len(frames)-1) -> normalized person dict.
+    sightings: dict[int, dict[str, Any]]
+
+    @property
+    def span(self) -> tuple[int, int]:
+        return min(self.sightings), max(self.sightings)
+
+
+def box_overlap(a: list[float], b: list[float]) -> float:
+    """Intersection over union of two normalized [x1, y1, x2, y2] boxes."""
+    w = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    h = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = w * h
+    area_a = max(0.0, a[2] - a[0]) * max(0.0, a[3] - a[1])
+    area_b = max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+    union = area_a + area_b - inter
+    return inter / union if union > 0.0 else 0.0
+
+
+def box_distance_in_body_sizes(
+    a: list[float], b: list[float], width: int, height: int
+) -> float:
+    """Distance between box centres in units of the longest box side (pixels)."""
+    dx = 0.5 * ((a[0] + a[2]) - (b[0] + b[2])) * width
+    dy = 0.5 * ((a[1] + a[3]) - (b[1] + b[3])) * height
+    size = max(
+        (b[2] - b[0]) * width,
+        (b[3] - b[1]) * height,
+        (a[2] - a[0]) * width,
+        (a[3] - a[1]) * height,
+        1e-6,
+    )
+    return math.hypot(dx, dy) / size
+
+
+def track_people(
+    frames: list[PeopleFrame],
+    width: int,
+    height: int,
+    *,
+    min_overlap: float = TRACK_MIN_OVERLAP,
+    reach_base: float = TRACK_REACH_BASE,
+    reach_per_sec: float = TRACK_REACH_PER_SEC,
+    max_gap: float = TRACK_MAX_GAP_SEC,
+) -> list[PersonTrack]:
+    """Links per-frame detections into tracks, mirroring `PersonTracker.swift`.
+
+    Two-pass greedy matching per frame: box IoU >= `min_overlap` (best first),
+    then body-size reach `reach_base + reach_per_sec * dt` (nearest first).
+    """
+    open_tracks: list[dict[str, Any]] = []
+    for pos, frame in enumerate(frames):
+        for tr in open_tracks:
+            if not tr["closed"] and frame.timestamp - tr["last_seen"] > max_gap + 1e-6:
+                tr["closed"] = True
+        live = [i for i, tr in enumerate(open_tracks) if not tr["closed"]]
+        claimed_people: set[int] = set()
+        claimed_tracks: set[int] = set()
+
+        # Pass 1: overlap matches, best first (ties → later person, later track).
+        overlap_candidates: list[tuple[float, int, int]] = []
+        for p_idx, person in enumerate(frame.people):
+            box = person.get("box")
+            if box is None:
+                continue
+            for t_idx in live:
+                ov = box_overlap(box, open_tracks[t_idx]["box"])
+                if ov >= min_overlap:
+                    overlap_candidates.append((ov, p_idx, t_idx))
+        overlap_candidates.sort(reverse=True)
+        for _, p_idx, t_idx in overlap_candidates:
+            if p_idx not in claimed_people and t_idx not in claimed_tracks:
+                claimed_people.add(p_idx)
+                claimed_tracks.add(t_idx)
+                person = frame.people[p_idx]
+                tr = open_tracks[t_idx]
+                tr["sightings"][pos] = person
+                tr["last_seen"] = frame.timestamp
+                tr["box"] = person["box"]
+
+        # Pass 2: reach matches for unclaimed people and live tracks, nearest first.
+        unclaimed_live = [t_idx for t_idx in live if t_idx not in claimed_tracks]
+        reach_candidates: list[tuple[float, int, int]] = []
+        for p_idx, person in enumerate(frame.people):
+            if p_idx in claimed_people:
+                continue
+            box = person.get("box")
+            if box is None:
+                continue
+            for t_idx in unclaimed_live:
+                dt = max(0.0, frame.timestamp - open_tracks[t_idx]["last_seen"])
+                dist = box_distance_in_body_sizes(
+                    box, open_tracks[t_idx]["box"], width, height
+                )
+                if dist <= reach_base + reach_per_sec * dt:
+                    reach_candidates.append((dist, p_idx, t_idx))
+        reach_candidates.sort()
+        for _, p_idx, t_idx in reach_candidates:
+            if p_idx not in claimed_people and t_idx not in claimed_tracks:
+                claimed_people.add(p_idx)
+                claimed_tracks.add(t_idx)
+                person = frame.people[p_idx]
+                tr = open_tracks[t_idx]
+                tr["sightings"][pos] = person
+                tr["last_seen"] = frame.timestamp
+                tr["box"] = person["box"]
+
+        # Unclaimed detections start new tracks.
+        for p_idx, person in enumerate(frame.people):
+            if p_idx in claimed_people or person.get("box") is None:
+                continue
+            open_tracks.append(
+                {
+                    "id": len(open_tracks),
+                    "last_seen": frame.timestamp,
+                    "box": person["box"],
+                    "closed": False,
+                    "sightings": {pos: person},
+                }
+            )
+
+    return [PersonTrack(tr["id"], tr["sightings"]) for tr in open_tracks]
+
+
+def _track_score(track: PersonTrack, width: int, height: int) -> float:
+    """Rank tracks by motion activity and foreground prominence so an active
+    athlete beats a standing bystander, while a large foreground person wins
+    when everyone is still."""
+    positions = sorted(track.sightings)
+    if not positions:
+        return 0.0
+    areas: list[float] = []
+    motion = 0.0
+    prev_kp: np.ndarray | None = None
+    prev_pos: int | None = None
+    for pos in positions:
+        person = track.sightings[pos]
+        b = person["box"]
+        bw = max(0.0, b[2] - b[0])
+        bh = max(0.0, b[3] - b[1])
+        areas.append(bw * bh)
+        kp = np.asarray(person["keypoints"], dtype=np.float64)
+        if prev_kp is not None and prev_pos is not None and pos - prev_pos <= 3:
+            vis = (kp[:, 2] > USABLE_CONFIDENCE) & (prev_kp[:, 2] > USABLE_CONFIDENCE)
+            if int(vis.sum()) >= 4:
+                scale = max(bw * width, bh * height, 1e-3)
+                dxy = (kp[vis, :2] - prev_kp[vis, :2]) * np.array([width, height])
+                step = float(np.mean(np.linalg.norm(dxy, axis=1))) / scale
+                motion += min(step, 1.5)
+        prev_kp = kp
+        prev_pos = pos
+    median_area = float(np.median(areas))
+    return (motion + 0.25 * len(positions)) * math.sqrt(max(median_area, 1e-4))
+
+
+def tracked_primary_keypoints(
+    frames: list[PeopleFrame], width: int, height: int
+) -> list[list[list[float]]]:
+    """Select one temporally consistent primary skeleton per frame.
+
+    Links detections with `track_people`, ranks tracks by activity × size, and
+    greedily keeps non-overlapping tracks (so an athlete who leaves and
+    re-enters keeps both stretches without ever flashing to a bystander).
+    """
+    empty: list[list[float]] = [[0.0, 0.0, 0.0] for _ in range(N_KEYPOINTS)]
+    has_boxes = any("box" in p for f in frames for p in f.people)
+    if not has_boxes:
+        return [f.primary() for f in frames]
+
+    tracks = track_people(frames, width, height)
+    ranked = sorted(
+        tracks,
+        key=lambda tr: (_track_score(tr, width, height), len(tr.sightings)),
+        reverse=True,
+    )
+    selected: list[PersonTrack] = []
+    spans: list[tuple[int, int]] = []
+    for tr in ranked:
+        s, e = tr.span
+        if any(not (e < os or s > oe) for os, oe in spans):
+            continue
+        selected.append(tr)
+        spans.append((s, e))
+
+    by_pos: dict[int, list[list[float]]] = {}
+    for tr in selected:
+        for pos, person in tr.sightings.items():
+            by_pos[pos] = [list(map(float, k)) for k in person["keypoints"]]
+    return [
+        by_pos.get(pos, [row.copy() for row in empty]) for pos in range(len(frames))
+    ]
+
+
+# --------------------------------------------------------------------------
 # Writers / readers
 # --------------------------------------------------------------------------
 
 
-def saved_pose(frames: list[PeopleFrame], width: int, height: int) -> dict[str, Any]:
+def saved_pose(
+    frames: list[PeopleFrame], width: int, height: int, *, tracked: bool = True
+) -> dict[str, Any]:
+    keypoints_per_frame = (
+        tracked_primary_keypoints(frames, width, height)
+        if tracked
+        else [f.primary() for f in frames]
+    )
     return {
         "width": float(width),
         "height": float(height),
@@ -184,9 +399,9 @@ def saved_pose(frames: list[PeopleFrame], width: int, height: int) -> dict[str, 
             {
                 "frameIndex": f.frame_index,
                 "timestamp": f.timestamp,
-                "keypoints": f.primary(),
+                "keypoints": kp,
             }
-            for f in frames
+            for f, kp in zip(frames, keypoints_per_frame, strict=True)
         ],
     }
 
