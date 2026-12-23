@@ -65,6 +65,17 @@ done
 python report_spike.py --out ~/turnip-pose-spike
 ```
 
+`pose/<video>.json` selects a temporally tracked primary person
+(`pose_io.track_people`, mirroring `PersonTracker.swift`, ranked by motion
+activity × box size) instead of raw per-frame `max(score)`, so bystanders
+don't cause the skeleton to flash across the frame. To regenerate
+`pose/*.json` for an existing run from its saved `people/*.jsonl.gz`
+without re-running inference:
+
+```sh
+python retrack_poses.py --out ~/turnip-pose-spike
+```
+
 ### Reading the result
 
 The gate is in the migration plan (Phase 0). A candidate passes when:

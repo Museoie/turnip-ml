@@ -23,6 +23,7 @@ import numpy as np
 import pose_engines as pe
 import pose_io
 import pose_models
+import retrack_poses
 import run_pose
 
 
@@ -321,6 +322,105 @@ class FetchCacheTests(unittest.TestCase):
                     self.assertRaises(RuntimeError),
                 ):
                     pose_models.fetch("fake", cache)
+
+
+class PersonTrackingTests(unittest.TestCase):
+    @staticmethod
+    def _person(
+        cx: float, cy: float, w: float, h: float, score: float
+    ) -> dict[str, object]:
+        return {
+            "box": [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2],
+            "score": score,
+            "detectorScore": score,
+            "keypoints": [[cx, cy, 0.9]] * 17,
+        }
+
+    def test_tracked_primary_does_not_flash_to_bystander_on_score_dip(self) -> None:
+        # Active athlete moves across x=0.15..0.35; bystander stands still at x=0.82.
+        # On frames 2 and 4 the athlete's score dips below the bystander's — raw
+        # primary() would flash to x=0.82 and back, while tracked saved_pose stays
+        # locked onto the athlete throughout.
+        frames = []
+        for i in range(6):
+            athlete_x = 0.15 + 0.04 * i
+            athlete_score = 0.35 if i in (2, 4) else 0.70
+            bystander_score = 0.55
+            frames.append(
+                pose_io.PeopleFrame(
+                    i * 3,
+                    i * 0.1,
+                    [
+                        self._person(athlete_x, 0.5, 0.14, 0.30, athlete_score),
+                        self._person(0.82, 0.55, 0.14, 0.30, bystander_score),
+                    ],
+                )
+            )
+
+        untracked = pose_io.saved_pose(frames, 1080, 1920, tracked=False)
+        tracked = pose_io.saved_pose(frames, 1080, 1920, tracked=True)
+        self.assertGreater(retrack_poses.count_jumps(untracked["frames"]), 0)
+        self.assertEqual(retrack_poses.count_jumps(tracked["frames"]), 0)
+        for i, fr in enumerate(tracked["frames"]):
+            self.assertAlmostEqual(fr["keypoints"][0][0], 0.15 + 0.04 * i, places=5)
+
+    def test_stitches_non_overlapping_tracks_after_long_gap(self) -> None:
+        # Athlete visible at t=0..0.3s, absent for 2s (> max_gap=1s), returns at t=2.5..2.8s.
+        frames = [
+            pose_io.PeopleFrame(0, 0.0, [self._person(0.20, 0.5, 0.15, 0.3, 0.8)]),
+            pose_io.PeopleFrame(3, 0.1, [self._person(0.24, 0.5, 0.15, 0.3, 0.8)]),
+            pose_io.PeopleFrame(6, 0.2, [self._person(0.28, 0.5, 0.15, 0.3, 0.8)]),
+            pose_io.PeopleFrame(30, 1.0, []),
+            pose_io.PeopleFrame(75, 2.5, [self._person(0.60, 0.5, 0.15, 0.3, 0.8)]),
+            pose_io.PeopleFrame(78, 2.6, [self._person(0.64, 0.5, 0.15, 0.3, 0.8)]),
+        ]
+        tracks = pose_io.track_people(frames, 1080, 1920)
+        self.assertEqual(len(tracks), 2)
+        saved = pose_io.saved_pose(frames, 1080, 1920, tracked=True)
+        self.assertAlmostEqual(saved["frames"][0]["keypoints"][0][0], 0.20, places=5)
+        self.assertEqual(saved["frames"][3]["keypoints"][0], [0.0, 0.0, 0.0])
+        self.assertAlmostEqual(saved["frames"][4]["keypoints"][0][0], 0.60, places=5)
+
+    def test_retrack_poses_cli_rewrites_pose_and_enforces_privacy_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            eng = root / "rtmpose-s+cal"
+            frames = [
+                pose_io.PeopleFrame(
+                    i * 3,
+                    i * 0.1,
+                    [
+                        self._person(
+                            0.20 + 0.04 * i, 0.5, 0.14, 0.3, 0.35 if i == 2 else 0.75
+                        ),
+                        self._person(0.85, 0.55, 0.14, 0.3, 0.55),
+                    ],
+                )
+                for i in range(5)
+            ]
+            pose_io.write_engine_outputs(eng, "clip.mov", frames, 1080, 1920)
+            # Overwrite pose/clip.mov.json with untracked flashing version first.
+            (eng / "pose" / "clip.mov.json").write_text(
+                json.dumps(
+                    pose_io.saved_pose(frames, 1080, 1920, tracked=False),
+                    sort_keys=True,
+                )
+            )
+            before = json.loads((eng / "pose" / "clip.mov.json").read_text())
+            self.assertGreater(retrack_poses.count_jumps(before["frames"]), 0)
+
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = retrack_poses.main(["--out", str(root)])
+            self.assertEqual(code, 0)
+            after = json.loads((eng / "pose" / "clip.mov.json").read_text())
+            self.assertEqual(retrack_poses.count_jumps(after["frames"]), 0)
+
+        # Refuses --out inside the repository checkout.
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = retrack_poses.main(["--out", str(pose_io.REPO_ROOT / "PoseModels")])
+        self.assertEqual(code, 2)
 
 
 if __name__ == "__main__":
