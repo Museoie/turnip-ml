@@ -41,5 +41,8 @@ jobs:
       - name: Install test dependencies
         run: pip install -r PoseModels/spike/requirements-test.txt
 
-      - name: Unit tests
+      - name: Unit tests (spike)
         run: python -m unittest discover -s PoseModels/spike -p 'test_*.py' -v
+
+      - name: Unit tests (export)
+        run: python -m unittest discover -s PoseModels/export -p 'test_*.py' -v

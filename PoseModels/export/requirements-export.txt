@@ -1,0 +1,13 @@
+# Exact pins for the ONNX -> TFLite fp16 export and parity pipeline.
+# Tested on Python 3.12 (Linux x86_64).
+ai-edge-litert==2.1.2
+numpy==2.2.6
+onnx==1.20.1
+onnx-graphsurgeon==0.6.1
+onnx2tf==2.6.9
+onnxruntime==1.26.0
+onnxsim==0.6.5
+psutil==5.9.5
+sng4onnx==2.0.1
+tensorflow==2.22.1
+tf-keras==2.22.0
