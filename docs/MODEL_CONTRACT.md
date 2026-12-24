@@ -39,6 +39,8 @@ finds every field:
     "sample_rate_hz": 10.0,           // canonical input rate the model expects
     "keypoint_count": 17,
     "features": ["x", "y", "confidence", "gap_indicator"],
+    "pose_engine": ["movenet-mp-lightning-384"],
+                                      // pose engines validated for this model; additive
     "input_name": "pose",             // the Core ML input feature
     "shape": ["T", 52],
     "min_frames": 16,                 // shorter sequences have no window
@@ -130,6 +132,11 @@ Notes:
   (`Training/export_coreml.py`). The §4.1 baseline's `output_desc` is a
   window classifier's (§3.2.1); the production model's will describe its
   segment outputs (§3.2).
+- `input_desc.pose_engine` lists the pose engine identifiers the model
+  was validated on (e.g. `["movenet-mp-lightning-384"]`). It is additive
+  so older clients ignore it; a client running a different pose engine
+  skips a model whose list lacks its active engine and falls back to the
+  heuristic detector (§5 "Model absent").
 - `output_desc.embedding` describes the model's embedding output
   (§3.2.2), which only the client's on-device personal layer reads
   (§3.5). It lives inside `output_desc`, so it needs no farm column. A

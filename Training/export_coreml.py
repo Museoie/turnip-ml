@@ -133,14 +133,23 @@ def load_model(path: Path) -> dict[str, Any]:
     return {**ckpt, "classes": classes, "window_frames": W, "window_stride": S}
 
 
-def descriptors(ckpt: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+DEFAULT_POSE_ENGINES: tuple[str, ...] = ("movenet-mp-lightning-384",)
+
+
+def descriptors(
+    ckpt: dict[str, Any], pose_engines: list[str] | tuple[str, ...] | None = None
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """The manifest's input_desc and output_desc for this model."""
+    engines = list(DEFAULT_POSE_ENGINES if pose_engines is None else pose_engines)
+    if not engines or any(not isinstance(e, str) or not e.strip() for e in engines):
+        raise ExportError("pose_engines must be a non-empty sequence of strings")
     input_desc = {
         "format": "TKP1",
         "format_version": tkp1.FORMAT_VERSION,
         "sample_rate_hz": tkp1.CANONICAL_RATE_HZ,
         "keypoint_count": tkp1.KEYPOINT_COUNT,
         "features": ["x", "y", "confidence", "gap_indicator"],
+        "pose_engine": engines,
         "input_name": INPUT_NAME,
         "shape": ["T", INPUT_CHANNELS],
         "min_frames": ckpt["window_frames"],
