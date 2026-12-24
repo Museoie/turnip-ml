@@ -204,6 +204,8 @@ ORIGINS = ("typed", "vocabulary", "model")
 CANONICAL_FIELD = "canonical"
 # The farm's mark on curated holdout footage: optional, missing = false.
 HOLDOUT_FIELD = "holdout"
+POSE_ENGINE_FIELD = "pose_engine"
+DEFAULT_POSE_ENGINE = "movenet-mp-lightning-384"
 # The only files the blob cache writes, under <cache>/poses/.
 CACHE_ENTRY_RE = re.compile(r"([0-9a-f]{64})\.tkp1\.gz(\.tmp)?")
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
@@ -236,6 +238,8 @@ class LabelRow:
     canonical: str | None = None
     # The farm's holdout flag for the row's source.
     holdout: bool = False
+    # Pose engine that produced the source's TKP1 keypoints.
+    pose_engine: str = DEFAULT_POSE_ENGINE
 
 
 @dataclass(frozen=True)
@@ -356,6 +360,9 @@ def parse_row(i: int, row: Any) -> LabelRow:
     holdout = row.get(HOLDOUT_FIELD, False)
     if not isinstance(holdout, bool):
         raise FetchError(f"export row {i}: holdout must be a boolean")
+    pose_engine = row.get(POSE_ENGINE_FIELD, DEFAULT_POSE_ENGINE)
+    if not isinstance(pose_engine, str) or not pose_engine.strip():
+        raise FetchError(f"export row {i}: pose_engine must be a non-empty string")
     return LabelRow(
         source_id=source_id,
         r2_key=row["r2_key"],
@@ -371,6 +378,7 @@ def parse_row(i: int, row: Any) -> LabelRow:
         suggestions_withheld=withheld,
         canonical=canonical,
         holdout=holdout,
+        pose_engine=pose_engine,
     )
 
 
@@ -692,6 +700,8 @@ def _group(rows: list[LabelRow]) -> dict[str, dict[str, list[LabelRow]]]:
             raise FetchError("rows for one source disagree on its blob")
         if first.holdout != row.holdout:
             raise FetchError("rows for one source disagree on its holdout flag")
+        if first.pose_engine != row.pose_engine:
+            raise FetchError("rows for one source disagree on its pose_engine")
         clip_rows = clips.setdefault(row.clip_id, [])
         if clip_rows and (clip_rows[0].start_frame, clip_rows[0].end_frame) != (
             row.start_frame,
@@ -828,6 +838,7 @@ def _write_dataset(
         sample = {
             "sample_id": source_id,
             "fps": FPS,
+            "pose_engine": first.pose_engine,
             "keypoints": pose.keypoints,
             "tricks": tricks,
             "held_back_windows": [list(w) for w in sorted(held_back)],

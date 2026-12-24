@@ -69,6 +69,7 @@ class LoadModelTest(SmokeModel):
         self.assertEqual(
             input_desc["features"], ["x", "y", "confidence", "gap_indicator"]
         )
+        self.assertEqual(input_desc["pose_engine"], ["movenet-mp-lightning-384"])
         self.assertEqual(output_desc["coordinates"], "source-frame")
         self.assertEqual(output_desc["kind"], "window_classifier")
         self.assertEqual(output_desc["classes"], ["background", "corkscrew", "gainer"])
@@ -87,6 +88,19 @@ class LoadModelTest(SmokeModel):
             },
         )
         json.dumps([input_desc, output_desc], allow_nan=False)  # JSONB-safe
+
+    def test_descriptors_pose_engines_validation(self) -> None:
+        ckpt = export_coreml.load_model(self.model)
+        input_desc, _ = export_coreml.descriptors(
+            ckpt, pose_engines=["movenet-mp-lightning-384", "rtmpose-t-256x192"]
+        )
+        self.assertEqual(
+            input_desc["pose_engine"],
+            ["movenet-mp-lightning-384", "rtmpose-t-256x192"],
+        )
+        for bad in ([], [""], ["  "]):
+            with self.assertRaises(export_coreml.ExportError):
+                export_coreml.descriptors(ckpt, pose_engines=bad)
 
     def test_malformed_checkpoints_are_refused(self) -> None:
         z = np.load(self.model)

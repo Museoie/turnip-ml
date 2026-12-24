@@ -250,8 +250,17 @@ class BuildTest(FetchTestCase):
         self.assertEqual(a["sample_id"], SRC_A)
         self.assertEqual(
             set(a),
-            {"sample_id", "fps", "keypoints", "tricks", "held_back_windows", "clips"},
+            {
+                "sample_id",
+                "fps",
+                "pose_engine",
+                "keypoints",
+                "tricks",
+                "held_back_windows",
+                "clips",
+            },
         )
+        self.assertEqual(a["pose_engine"], "movenet-mp-lightning-384")
         self.assertEqual(a["held_back_windows"], [])
         self.assertEqual(a["fps"], 10)
         self.assertEqual(len(a["keypoints"]), 40)
@@ -883,6 +892,10 @@ class RowValidationTest(FetchTestCase):
             "source-blob": [
                 row(SRC_A, 1, "cork"),
                 row(SRC_A, 2, "hook", blob_sha256="f" * 64),
+            ],
+            "source-pose-engine": [
+                row(SRC_A, 1, "cork", pose_engine="movenet-mp-lightning-384"),
+                row(SRC_A, 2, "hook", pose_engine="rtmpose-t-256x192"),
             ],
             "clip-window": [row(SRC_A, 1, "cork", 5, 15), row(SRC_A, 1, "hook", 5, 16)],
             "duplicate-label": [row(SRC_A, 1, "cork"), row(SRC_A, 1, "cork")],
